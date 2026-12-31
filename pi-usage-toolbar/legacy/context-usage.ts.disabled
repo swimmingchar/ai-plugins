@@ -1,0 +1,258 @@
+// [ARCHIVED LEGACY] 历史存档版本，已被 extensions/usage-toolbar.ts 合并取代。切勿放入 ~/.pi/agent/extensions/ 启用（会与新扩展争抢 setWidget 插槽）。
+/**
+ * Context Usage & Cost Widget
+ *
+ * 在编辑器上方显示一条状态条，实时展示：
+ * - 当前上下文占用（tokens / contextWindow / 百分比）
+ * - 会话累计 token 用量（输入、输出、缓存读、缓存写）
+ * - 会话累计费用
+ * - 上一次请求的命中率 / 单次费用
+ *
+ * 命令：
+ *   /usage        显示详细用量与按模型分摊的费用
+ *   /usage toggle 显示 / 隐藏状态条
+ */
+
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Box, Text } from "@earendil-works/pi-tui";
+
+interface Totals {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+	requests: number;
+}
+
+interface ModelCost {
+	key: string;
+	tokens: number;
+	cost: number;
+}
+
+function emptyTotals(): Totals {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, requests: 0 };
+}
+
+function addUsage(totals: Totals, usage: AssistantMessage["usage"]): void {
+	totals.input += usage.input ?? 0;
+	totals.output += usage.output ?? 0;
+	totals.cacheRead += usage.cacheRead ?? 0;
+	totals.cacheWrite += usage.cacheWrite ?? 0;
+	totals.cost += usage.cost?.total ?? 0;
+	totals.requests += 1;
+}
+
+function formatTokens(count: number): string {
+	if (count < 1000) return count.toString();
+	if (count < 10_000) return `${(count / 1000).toFixed(1)}k`;
+	if (count < 1_000_000) return `${Math.round(count / 1000)}k`;
+	if (count < 10_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+	return `${Math.round(count / 1_000_000)}M`;
+}
+
+function formatCost(cost: number): string {
+	if (cost === 0) return "$0";
+	if (cost < 0.01) return `$${cost.toFixed(4)}`;
+	if (cost < 1) return `$${cost.toFixed(3)}`;
+	return `$${cost.toFixed(2)}`;
+}
+
+export default function (pi: ExtensionAPI) {
+	let enabled = true;
+
+	function collect(entries: readonly any[]): {
+		totals: Totals;
+		perModel: ModelCost[];
+		last: AssistantMessage["usage"] | undefined;
+	} {
+		const totals = emptyTotals();
+		const byKey = new Map<string, ModelCost>();
+		let last: AssistantMessage["usage"] | undefined;
+
+		for (const entry of entries) {
+			let key: string | undefined;
+			let usage: AssistantMessage["usage"] | undefined;
+
+			if (entry.type === "message" && entry.message.role === "assistant") {
+				const message = entry.message as AssistantMessage;
+				usage = message.usage;
+				key = `${message.provider}/${message.responseModel ?? message.model}`;
+				last = usage;
+			} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
+				usage = entry.message.usage;
+				key = "tools/summaries";
+			} else if (entry.type === "usage") {
+				usage = entry.usage;
+				key = `${entry.provider}/${entry.model}`;
+			} else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
+				usage = entry.usage;
+				key = "tools/summaries";
+			}
+
+			if (!usage || !key) continue;
+			addUsage(totals, usage);
+
+			const bucket = byKey.get(key) ?? { key, tokens: 0, cost: 0 };
+			bucket.tokens += (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+			bucket.cost += usage.cost?.total ?? 0;
+			byKey.set(key, bucket);
+		}
+
+		const perModel = Array.from(byKey.values())
+			.filter((entry) => entry.cost > 0 || entry.tokens > 0)
+			.sort((a, b) => b.cost - a.cost);
+
+		return { totals, perModel, last };
+	}
+
+	function render(ctx: ExtensionContext): void {
+		if (!enabled) {
+			ctx.ui.setWidget("context-usage", undefined);
+			return;
+		}
+
+		const theme = ctx.ui.theme;
+		const usage = ctx.getContextUsage();
+		const { totals, last } = collect(ctx.sessionManager.getBranch());
+
+		// ---- Context bar ----
+		const ctxTokens = usage?.tokens ?? null;
+		const window = usage?.contextWindow ?? 0;
+		const percent = usage?.percent ?? null;
+
+		const barWidth = 14;
+		let bar = "";
+		if (percent !== null) {
+			const filled = Math.round((Math.min(100, Math.max(0, percent)) / 100) * barWidth);
+			const color = percent > 90 ? "error" : percent > 70 ? "warning" : "success";
+			bar =
+				theme.fg(color, "█".repeat(filled)) + theme.fg("dim", "░".repeat(Math.max(0, barWidth - filled)));
+		} else {
+			bar = theme.fg("dim", "░".repeat(barWidth));
+		}
+
+		const ctxText =
+			percent === null
+				? `?/${formatTokens(window)}`
+				: `${formatTokens(ctxTokens ?? 0)}/${formatTokens(window)} ${percent.toFixed(1)}%`;
+		const ctxColor = percent === null ? "dim" : percent > 90 ? "error" : percent > 70 ? "warning" : "text";
+
+		// ---- Session totals ----
+		const parts: string[] = [];
+		parts.push(`${theme.fg("muted", "ctx")} ${bar} ${theme.fg(ctxColor, ctxText)}`);
+		parts.push(
+			theme.fg(
+				"dim",
+				`↑${formatTokens(totals.input)} ↓${formatTokens(totals.output)}` +
+					(totals.cacheRead ? ` R${formatTokens(totals.cacheRead)}` : "") +
+					(totals.cacheWrite ? ` W${formatTokens(totals.cacheWrite)}` : ""),
+			),
+		);
+		parts.push(`${theme.fg("muted", "cost")} ${theme.fg("success", formatCost(totals.cost))}`);
+		if (totals.requests > 0) {
+			parts.push(theme.fg("dim", `${totals.requests} req`));
+		}
+
+		const lines = [parts.join(theme.fg("dim", " │ "))];
+
+		// ---- Last request ----
+		if (last) {
+			const promptTokens = (last.input ?? 0) + (last.cacheRead ?? 0) + (last.cacheWrite ?? 0);
+			const hit = promptTokens > 0 ? ((last.cacheRead ?? 0) / promptTokens) * 100 : undefined;
+			const lastParts = [
+				theme.fg("dim", `last ${formatCost(last.cost?.total ?? 0)}`),
+				hit !== undefined ? theme.fg("dim", `cache hit ${hit.toFixed(1)}%`) : "",
+				theme.fg("dim", `${ctx.model?.id ?? "no-model"}`),
+			].filter(Boolean);
+			lines.push(lastParts.join(theme.fg("dim", " │ ")));
+		}
+
+		ctx.ui.setWidget("context-usage", lines, { placement: "aboveEditor" });
+	}
+
+	function refresh(ctx: ExtensionContext): void {
+		if (!ctx?.hasUI) return;
+		try {
+			render(ctx);
+		} catch {
+			// UI 不可用时静默忽略（例如 print / json 模式）
+		}
+	}
+
+	pi.on("session_start", async (_event, ctx) => refresh(ctx));
+	pi.on("model_select", async (_event, ctx) => refresh(ctx));
+	pi.on("turn_start", async (_event, ctx) => refresh(ctx));
+	pi.on("turn_end", async (_event, ctx) => refresh(ctx));
+	pi.on("message_update", async (_event, ctx) => refresh(ctx));
+	pi.on("message_end", async (_event, ctx) => refresh(ctx));
+	pi.on("agent_end", async (_event, ctx) => refresh(ctx));
+	pi.on("session_compact", async (_event, ctx) => refresh(ctx));
+
+	pi.registerCommand("usage", {
+		description: "显示上下文占用与费用明细（/usage toggle 显示或隐藏状态条）",
+		handler: async (args, ctx) => {
+			const arg = args.trim().toLowerCase();
+
+			if (arg === "toggle" || arg === "on" || arg === "off") {
+				enabled = arg === "toggle" ? !enabled : arg === "on";
+				refresh(ctx);
+				ctx.ui.notify(enabled ? "用量状态条已显示" : "用量状态条已隐藏", "info");
+				return;
+			}
+
+			const usage = ctx.getContextUsage();
+			const { totals, perModel } = collect(ctx.sessionManager.getBranch());
+			const theme = ctx.ui.theme;
+
+			const lines: string[] = [];
+			lines.push(theme.bold(theme.fg("accent", "Context")));
+			if (usage && usage.percent !== null) {
+				lines.push(
+					`  ${theme.fg("text", `${formatTokens(usage.tokens ?? 0)} / ${formatTokens(usage.contextWindow)}`)}` +
+						`  ${theme.fg(usage.percent > 90 ? "error" : usage.percent > 70 ? "warning" : "success", `${usage.percent.toFixed(1)}%`)}`,
+				);
+			} else {
+				lines.push(`  ${theme.fg("dim", "未知（等待下一次模型响应）")}`);
+			}
+
+			lines.push("");
+			lines.push(theme.bold(theme.fg("accent", "Session totals")));
+			lines.push(`  input        ${formatTokens(totals.input)}`);
+			lines.push(`  output       ${formatTokens(totals.output)}`);
+			lines.push(`  cache read   ${formatTokens(totals.cacheRead)}`);
+			lines.push(`  cache write  ${formatTokens(totals.cacheWrite)}`);
+			lines.push(`  requests     ${totals.requests}`);
+			lines.push(`  cost         ${theme.fg("success", formatCost(totals.cost))}`);
+
+			if (perModel.length > 0) {
+				lines.push("");
+				lines.push(theme.bold(theme.fg("accent", "Cost by model")));
+				for (const entry of perModel) {
+					lines.push(
+						`  ${entry.key.padEnd(34)} ${formatTokens(entry.tokens).padStart(8)}  ${theme.fg("success", formatCost(entry.cost))}`,
+					);
+				}
+			}
+
+			lines.push("");
+			lines.push(theme.fg("dim", "提示：/usage toggle 可切换编辑器上方的实时状态条"));
+
+			// 作为仅 TUI 可见的条目追加，不进入 LLM 上下文
+			pi.appendEntry("context-usage-report", { lines });
+		},
+	});
+
+	pi.registerEntryRenderer("context-usage-report", (entry, _options, theme) => {
+		const lines = ((entry.data as { lines?: string[] } | undefined)?.lines ?? []).filter(
+			(line) => line !== undefined,
+		);
+		const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
+		for (const line of lines) {
+			box.addChild(new Text(line, 0, 0));
+		}
+		return box;
+	});
+}
