@@ -6,7 +6,7 @@
 
 | 目录 | 适用宿主 / 类型 | 简介 |
 | --- | --- | --- |
-| `opencode-model-usage/` | **OpenCode v2** 插件（Server + TUI） | 按当前模型在工具栏上方显示用量信息：DeepSeek 显示本次对话人民币扣费与账户余额；Kimi Code 套餐显示 5h 当前用量进度条、月度总量进度条和下次重置时间 |
+| `opencode-model-usage/` | **OpenCode v2** 插件（Server + TUI） | 按当前模型在工具栏上方显示用量信息：DeepSeek 显示本次对话人民币扣费与账户余额；Kimi Code 套餐显示 5h 当前用量进度条、月度总量进度条和下次重置时间；Free 免费模型显示「免费额度」 |
 | `pi-usage-toolbar/` | **Pi Coding Agent** 扩展（TUI 工具栏） | 编辑器上方显示 Kimi Code 配额进度条、DeepSeek 余额、上下文占用/会话费用及上次请求命中率，附带 `/usage`、`/usage-detail` 等命令 |
 | `secret-check/` | 通用 Agent Skill（密钥与隐私检查） | 分享/提交前扫描目录（文件、嵌套压缩包、Git 历史）中的密钥泄露，并支持真实余额数字与本机路径的条件脱敏替换，全程不打印密钥原文 |
 

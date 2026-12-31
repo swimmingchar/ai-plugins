@@ -5,17 +5,23 @@ import { ModelUsageRpc, type UsageKind, type UsageStatus } from "./contract.ts"
 import { computeDeepSeekCnyCost, formatCny } from "./deepseek-cny.ts"
 
 type SelectedModel = { readonly providerID: string; readonly modelID: string } | undefined
-type DetectedKind = UsageKind | "other"
+type DetectedKind = UsageKind | "free" | "other"
 type Placement = "append" | "prepend" | "before" | "after"
 
 function optNumber(v: unknown, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback
 }
 
-function detectKind(model: SelectedModel): DetectedKind {
+function isRpcKind(kind: DetectedKind): kind is UsageKind {
+  return kind === "deepseek" || kind === "kimi"
+}
+
+function detectKind(model: SelectedModel, freeKeywords: readonly string[] = ["free"]): DetectedKind {
   if (!model) return "other"
   const p = model.providerID.toLowerCase()
   const m = model.modelID.toLowerCase()
+  // Free model check runs first (by model ID keyword, NOT cost==0 which subscription plans also have).
+  if (freeKeywords.some((kw) => kw && m.includes(kw))) return "free"
   if (p.includes("deepseek") || m.startsWith("deepseek")) return "deepseek"
   if (p.includes("kimi") || p.includes("moonshot") || m.startsWith("kimi") || m.startsWith("moonshot")) return "kimi"
   return "other"
@@ -78,6 +84,12 @@ export default Plugin.define({
     const slot = (typeof opts.slot === "string" ? opts.slot : "session.composer.top") as SlotPath
     const placement = (typeof opts.placement === "string" ? opts.placement : "append") as Placement
     const barWidth = Math.max(3, Math.min(30, Math.round(optNumber(opts.barWidth, 10))))
+    const freeKeywords: string[] =
+      Array.isArray(opts.freeModelKeywords) && opts.freeModelKeywords.length > 0
+        ? (opts.freeModelKeywords as unknown[])
+            .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+            .map((x) => x.trim().toLowerCase())
+        : ["free"]
 
     const rpc = context.client.rpc(ModelUsageRpc)
     const theme = context.theme
@@ -183,15 +195,15 @@ export default Plugin.define({
             return `${m?.providerID ?? ""}/${m?.modelID ?? ""}`
           },
           () => {
-            const kind = detectKind(context.ui.model.current())
-            if (kind !== "other") void refresh(kind, false)
+            const kind = detectKind(context.ui.model.current(), freeKeywords)
+            if (isRpcKind(kind)) void refresh(kind, false)
           },
         ),
       )
 
       const refreshCurrent = () => {
-        const kind = detectKind(context.ui.model.current())
-        if (kind !== "other") void refresh(kind, false)
+        const kind = detectKind(context.ui.model.current(), freeKeywords)
+        if (isRpcKind(kind)) void refresh(kind, false)
       }
 
       const unsubscribers = [
@@ -225,7 +237,7 @@ export default Plugin.define({
       const syncedFamilyMessages = new Set<string>()
 
       function StatusLine(props: { sessionID?: string }) {
-        const kind = createMemo(() => detectKind(context.ui.model.current()))
+        const kind = createMemo(() => detectKind(context.ui.model.current(), freeKeywords))
         const familyIds = createMemo(() => {
           const id = props.sessionID
           if (!id) return [] as string[]
@@ -304,6 +316,19 @@ export default Plugin.define({
 
         return (
           <Show when={kind() !== "other"} fallback={null}>
+            <Show when={kind() === "free"}>
+              <box flexDirection="row" gap={2} flexShrink={0}>
+                <text fg={muted} wrapMode="none">
+                  Free
+                </text>
+                <text fg={base} wrapMode="none">
+                  本次 $0.00
+                </text>
+                <text fg={theme.text.feedback.success.base} wrapMode="none">
+                  余额 免费额度
+                </text>
+              </box>
+            </Show>
             <Show when={kind() === "deepseek"}>
               <box flexDirection="row" gap={2} flexShrink={0}>
                 <text fg={muted} wrapMode="none">
@@ -366,10 +391,10 @@ export default Plugin.define({
           group: "Model Usage",
           palette: true,
           slash: { name: "usage-refresh" },
-          enabled: () => detectKind(context.ui.model.current()) !== "other",
+          enabled: () => isRpcKind(detectKind(context.ui.model.current(), freeKeywords)),
           run: async () => {
-            const kind = detectKind(context.ui.model.current())
-            if (kind === "other") return
+            const kind = detectKind(context.ui.model.current(), freeKeywords)
+            if (!isRpcKind(kind)) return
             const res = await refresh(kind, true)
             if (!res) {
               context.ui.toast.show({ title: "用量刷新", message: "请求未完成", variant: "warning" })

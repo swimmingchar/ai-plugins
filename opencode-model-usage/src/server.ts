@@ -110,11 +110,15 @@ export default Plugin.define({
     }
 
     async function loadDeepSeek(input: GetStatusInput): Promise<UsageStatus> {
-      const meta = await providerMeta(input.providerID)
+      // Only trust baseURL / integration from the official DeepSeek provider.
+      // Never borrow baseURL or credentials from unrelated providers (e.g. "opencode" Zen) that happen to serve a model named *deepseek*.
+      const isOfficialDsProvider = (input.providerID ?? "deepseek").toLowerCase() === "deepseek"
+      const meta = isOfficialDsProvider ? await providerMeta(input.providerID) : undefined
+      const metaIntegration = meta?.integrationID && meta.integrationID.toLowerCase().includes("deepseek") ? meta.integrationID : undefined
       const cred = await resolveToken([
         ...(Array.isArray(opts.deepseekIntegrationIDs) ? (opts.deepseekIntegrationIDs as string[]) : []),
-        meta?.integrationID ?? "",
         "deepseek",
+        ...(metaIntegration ? [metaIntegration] : []),
       ])
       if (!cred) {
         throw new Error("未找到 DeepSeek 凭据（请先在 OpenCode 中连接 deepseek 或设置 DEEPSEEK_API_KEY）")
@@ -123,7 +127,7 @@ export default Plugin.define({
       const configuredUrl = optString(opts.deepseekBalanceUrl)
       const baseUrl =
         optString(opts.deepseekBaseUrl) ??
-        (typeof meta?.settings?.baseURL === "string" ? meta.settings.baseURL : undefined) ??
+        (isOfficialDsProvider && typeof meta?.settings?.baseURL === "string" ? meta.settings.baseURL : undefined) ??
         "https://api.deepseek.com"
       // Balance endpoint lives at the API root, not under /v1.
       const root = baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "")
@@ -148,10 +152,15 @@ export default Plugin.define({
     }
 
     async function loadKimi(input: GetStatusInput): Promise<UsageStatus> {
-      const meta = await providerMeta(input.providerID)
+      const isKimiId = (s: string | undefined) => {
+        const v = (s ?? "").toLowerCase()
+        return v.includes("kimi") || v.includes("moonshot")
+      }
+      const meta = isKimiId(input.providerID) ? await providerMeta(input.providerID) : undefined
+      const metaIntegration = meta?.integrationID && isKimiId(meta.integrationID) ? meta.integrationID : undefined
       const cred = await resolveToken([
         ...(Array.isArray(opts.kimiIntegrationIDs) ? (opts.kimiIntegrationIDs as string[]) : []),
-        meta?.integrationID ?? "",
+        ...(metaIntegration ? [metaIntegration] : []),
         "kimi-code-plan-cn",
         "kimi-code-plan-global",
       ])
@@ -160,11 +169,10 @@ export default Plugin.define({
       }
 
       const baseUrl =
-        (typeof meta?.settings?.baseURL === "string" ? meta.settings.baseURL : undefined) ??
-        "https://api.kimi.com/coding/v1"
-      const derivedUrl = baseUrl.includes("/coding")
-        ? `${baseUrl.replace(/\/+$/, "")}/usages`
-        : "https://api.kimi.com/coding/v1/usages"
+        (meta && typeof meta.settings?.baseURL === "string" && meta.settings.baseURL.includes("/coding")
+          ? meta.settings.baseURL
+          : undefined) ?? "https://api.kimi.com/coding/v1"
+      const derivedUrl = `${baseUrl.replace(/\/+$/, "")}/usages`
       const url = optString(opts.kimiUsagesUrl) ?? derivedUrl
 
       const json = await fetchJson(url, cred.token)

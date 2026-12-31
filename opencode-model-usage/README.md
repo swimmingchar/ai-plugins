@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | **DeepSeek**（`providerID` 或模型名含 `deepseek`） | 本次对话实际扣费（人民币 CNY）、DeepSeek 账户余额（人民币 CNY），均带 `¥` | `DeepSeek  本次 ¥0.3368  余额 ¥100.00` |
 | **Kimi**（`providerID` 或模型名含 `kimi` / `moonshot`） | 当前用量（5h 窗口）+ 当前进度条、总使用量（月度总量）+ 总量已用进度条、下次重置时间 | `Kimi 当前 9.0% █░░░░░░░░░ 总量 80.8% ████████░░ 重置 17:53（1小时59分后）` |
-| 其他模型 | 自动隐藏，不占位置 | （无输出） |
+| **Free 免费模型**（模型 ID 含 `free` 关键词，如 `-free` 后缀） | 本次 $0.00、余额显示**免费额度**（绿色），不发余额请求 | `Free  本次 $0.00  余额 免费额度` |
+| 其他非目标模型 | 自动隐藏，不占位置 | （无输出） |
 
 ## 默认显示位置
 
@@ -43,6 +44,8 @@ Kimi 当前 9.0% █░░░░░░░░░ 总量 80.8% ██████�
   - 当前用量 ← `usages.limit_5h.used_ratio`（5 小时滚动窗口已用比例；缺失时回退用 `limits` 的 `used/limit`）
   - 总使用量 ← `usages.limit_month_total.used_ratio`（月度总额度已用比例；数据里也解析了 `limit_month_code` 的 `codePercent`）
   - 下次重置时间 ← `usages.limit_5h.reset_time`（最近一个 5 小时窗口的重置点，转成本地时区 `HH:mm` 并附倒计时；跨天显示 `MM-DD HH:mm`）
+- **Free 免费模型判定**：按模型 ID 是否包含关键词（默认 `free`，可用 `options.freeModelKeywords` 自定义字符串数组）判断，**不用 `cost == 0` 判断**——因为 Kimi 套餐模型（如 `k3.2-flash`）的单价也是 0，但它们属于订阅套餐，仍正常显示 Kimi 配额进度条。命中 free 关键词的模型优先走 Free 分支，不请求余额接口，因此不会再出现跨 provider 请求 `/user/balance` 导致的 `HTTP 404` 刷新失败。
+- **跨 provider 防串扰**：服务端只从官方 `deepseek` provider 读取 `baseURL` 和 DeepSeek 凭据来拼余额接口（Kimi 同理只认 Kimi/Moonshot 域名下的 `/coding` 地址），即使外部调用传入了其他 provider（如 `opencode`）也不会把余额请求发到错误域名。
 - **Kimi 双进度条**：原来的两个 `·` 都换成了已用量进度条（`█` 实心 + `░` 空心，默认 10 格，可用 `options.barWidth` 统一调整宽度 3–30），实心格数与紧邻的已用百分比一致：
   - 「当前」后面的条：对应 `currentPercent`（5h 窗口已用比例）。
   - 「总量」后面的条：对应 `totalPercent`（月度总量已用比例，如总量 80.8% 则 10 格填 8 格）。
@@ -143,6 +146,7 @@ git tag v1.0.1 && git push origin v1.0.1
         "slot": "session.composer.top",
         "placement": "append",
         "barWidth": 10,
+        "freeModelKeywords": ["free"],
         "pollIntervalMs": 60000,
         "cacheTtlMs": 15000,
         "errorTtlMs": 10000,
