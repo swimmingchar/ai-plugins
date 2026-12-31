@@ -1,0 +1,42 @@
+{
+  "name": "opencode-model-usage",
+  "version": "1.0.0",
+  "description": "Show DeepSeek session cost/balance and Kimi usage/reset quota in OpenCode TUI toolbar slots.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/swimmingchar/ai-plugins.git",
+    "directory": "opencode-model-usage"
+  },
+  "homepage": "https://github.com/swimmingchar/ai-plugins/tree/main/opencode-model-usage",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "deepseek",
+    "kimi",
+    "moonshot",
+    "balance",
+    "usage"
+  ],
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": "./src/server.ts",
+    "./server": "./src/server.ts",
+    "./tui": "./src/tui.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "pack": "npm pack"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.7.0",
+    "@opentui/core": "latest",
+    "@opentui/solid": "latest",
+    "@types/node": "^24.0.0",
+    "solid-js": "^1.9.0",
+    "typescript": "^5.9.0"
+  }
+}
